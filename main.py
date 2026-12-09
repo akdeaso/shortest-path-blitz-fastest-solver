@@ -1,6 +1,9 @@
 """Shortest Path Blitz: exact Dijkstra solver, one search per distinct source.
 
-Reads one case from /input/<id>.in, writes answers to /output/<id>.out.
+Reads one case from <input>/<id>.in and writes answers to
+<output>/<id>.out, where <input> is MAKEFUN_INPUT_DIR (or /input) and
+<output> is MAKEFUN_OUTPUT_DIR (or /output): on the grader those variables
+name the mounts themselves, so this resolves the case on every driver.
 Exact integer arithmetic throughout (answers may exceed 2**53).
 
 Speed design (measured locally against the kit practice case and synthetic
@@ -22,16 +25,30 @@ import os
 from heapq import heappop, heappush
 
 
+def find_case():
+    """Return (input_dir, filename) of the one .in case file, or (None, None)."""
+    dirs = []
+    env_dir = os.environ.get("MAKEFUN_INPUT_DIR")
+    if env_dir:
+        dirs.append(env_dir)
+    if "/input" not in dirs:
+        dirs.append("/input")
+    for d in dirs:
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for x in names:
+            if x.endswith(".in"):
+                return d, x
+    return None, None
+
+
 def main():
-    names = os.listdir("/input")
-    fname = None
-    for x in names:
-        if x.endswith(".in"):
-            fname = x
-            break
+    in_dir, fname = find_case()
     if fname is None:
         return
-    with open("/input/" + fname, "rb") as f:
+    with open(os.path.join(in_dir, fname), "rb") as f:
         data = f.read()
     nums = list(map(int, data.split()))
     n = nums[0]
@@ -153,9 +170,10 @@ def main():
                             heappush(heap, (nd << 15) | v)
             for t, i in qs:
                 ans[i] = got.get(t, -1)
-    os.makedirs("/output", exist_ok=True)
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
+    os.makedirs(out_dir, exist_ok=True)
     cid = fname[:-3] if fname.endswith(".in") else fname
-    with open("/output/" + cid + ".out", "w") as f:
+    with open(os.path.join(out_dir, cid + ".out"), "w") as f:
         f.write("\n".join(map(str, ans)))
         f.write("\n")
 
