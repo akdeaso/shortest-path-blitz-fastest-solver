@@ -3,19 +3,20 @@
 Reads one case from /input/<id>.in, writes answers to /output/<id>.out.
 Exact integer arithmetic throughout (answers may exceed 2**53).
 
-Speed design (all measured locally against the kit practice case and
-synthetic copies of the ten hidden-test profiles):
+Speed design (measured locally against the kit practice case and synthetic
+copies of the ten hidden-test profiles, min of 9 interleaved runs):
 - one fast parse: list(map(int, data.split()))
 - edges packed into one int (w << 15) | v, per-node adjacency lists
 - one Dijkstra per distinct source, early stop once its targets settle
-- generation-stamped dist/seen/done arrays (no O(N) reset per source)
+- generation-stamped dist/seen arrays (no O(N) reset per source)
 - heap entries packed into one int (d << 15) | u (int compare beats tuple)
-- Dial buckets when every weight is small (<= 64): bucket queue replaces
+- Dial buckets when every weight is small (<= 64): a bucket queue replaces
   the heap; the decision samples ~64 weights and verifies with a C-speed
   max, so large-weight cases pay ~nothing. A pointer-advance cap converts
   back to the heap mid-search if distances ever run far.
 - queries grouped by source; repeated (s, t) pairs answered once; s == t
-  is 0 without a search; unreachable is -1.
+  is 0 without a search; unreachable is -1; no edges at all is answered
+  directly without any search.
 """
 import os
 from heapq import heappop, heappush
@@ -79,7 +80,6 @@ def main():
             use_dial = 0 < maxw <= 64
         dist = [0] * n
         seen = [0] * n
-        done = [0] * n
         gen = 0
         for s, qs in by_src.items():
             gen += 1
@@ -111,9 +111,8 @@ def main():
                     while b and ngot < nt:
                         u = b.pop()
                         queued -= 1
-                        if seen[u] != gen or dist[u] != cur or done[u] == gen:
+                        if seen[u] != gen or dist[u] != cur:
                             continue
-                        done[u] = gen
                         if u in targets:
                             got[u] = cur
                             ngot += 1
@@ -131,8 +130,7 @@ def main():
                         if buckets[bi]:
                             db = cur + ((bi - cur) % nb)
                             for u in buckets[bi]:
-                                if (seen[u] == gen and dist[u] == db
-                                        and done[u] != gen):
+                                if seen[u] == gen and dist[u] == db:
                                     heappush(heap, (db << 15) | u)
             else:
                 heap = [s]
@@ -141,9 +139,8 @@ def main():
                     x = heappop(heap)
                     d = x >> 15
                     u = x & 32767
-                    if seen[u] != gen or d != dist[u] or done[u] == gen:
+                    if seen[u] != gen or d != dist[u]:
                         continue
-                    done[u] = gen
                     if u in targets:
                         got[u] = d
                         ngot += 1
