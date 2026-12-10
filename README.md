@@ -10,23 +10,30 @@ on make.fun. Python 3.13, standard library only.
 
 ## How it works
 
-`main.py` reads one case from `/input/<id>.in` and writes the answers to
-`/output/<id>.out` — one exact integer per query, or `-1` when unreachable.
+`main.py` reads one case from `/input/<id>.in` (or `$MAKEFUN_INPUT_DIR`) and
+writes the answers to `/output/<id>.out` (or `$MAKEFUN_OUTPUT_DIR`) — one
+exact integer per query, or `-1` when unreachable.
 
-- One Dijkstra run per distinct source, stopping as soon as that source's
-  targets are all settled; queries are grouped by source and repeated
-  `(s, t)` pairs are answered once. `s == t` is `0` with no search.
-- Edges are packed into a single int `(w << 15) | v` in per-node adjacency
-  lists; heap entries are packed the same way `(d << 15) | u`, so the heap
-  compares ints instead of tuples.
-- Generation-stamped `dist` / `seen` / `done` arrays: no O(N) reset per
-  source, and no node is relaxed twice at its final distance.
-- Dial buckets replace the heap when every weight is small (≤ 64), which
-  covers the many-ties profile (weights 0/1/2 plus a few shortcuts). The
-  choice samples ~64 weights and verifies with a C-speed max, so
-  large-weight cases pay almost nothing; a pointer-advance cap converts
-  back to the heap mid-search if distances ever run far.
+- **One C pass to parse.** The whole file is turned into `[a,b,c,...]` with
+  one `translate` and read by the standard library's JSON scanner (`_json`),
+  which is faster than `map(int, split())`; any surprise falls back to
+  `map(int, split())`. Query-heavy cases (more queries than edges) key the
+  answers by the raw query line instead, so only distinct pairs are parsed,
+  searched and formatted.
+- **Packed ints everywhere.** Edges are `w << 15 | v` in per-node lists,
+  built by `map(list.append, ...)` driven from C. Heap keys are
+  `d << 15 | u`, so a relaxation is one add: `(K - u) + e`.
+- **Dijkstra with a fused push/pop.** One search per distinct source,
+  stopping once that source's targets are settled. The last improved
+  neighbour of each node is handed to `heappushpop`, which costs O(1)
+  whenever it is already the minimum (chains, 0-weight edges).
+- **Dial buckets** replace the heap when every weight is ≤ 64 and the mean
+  weight is ≤ 4 (the many-ties profile).
+- **Answers gathered from C.** With few sources, each source fills an answer
+  row and the output is built with `map` over `off[s] + t`. With many
+  sources, the arrays are shared and only the nodes a search touched get reset.
 - Exact Python integers throughout: answers may exceed 2^53 (up to ~10^16).
+  `gc` is disabled (no reference cycles are created).
 
 ## Local results
 
