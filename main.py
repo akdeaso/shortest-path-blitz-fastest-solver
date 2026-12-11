@@ -1,56 +1,37 @@
-# Shortest Path Blitz -- exact Dijkstra, one search per distinct source.
+# Shortest Path Blitz -- exact Dijkstra over packed integer keys.
 # Reads the one case in $MAKEFUN_INPUT_DIR (default /input), writes <id>.out
 # to $MAKEFUN_OUTPUT_DIR (default /output). Standard library only.
-# Tier 1 (top level) answers tiny and edgeless cases importing nothing but
-# os; tier 2 (the T2 source) is compiled only for real graphs, and its rarer
-# branches (PART, DIAL) only when taken. Output goes out through os.write and
-# the process ends with os._exit(0): no teardown of the big structures.
+#
+# Tier 1 (module level) answers tiny and edgeless cases importing nothing
+# but os. Tier 2 (the T2 source) is compiled only for real graphs; its rarer
+# routes (FEW: many sources or few targets; DIAL: small weights) are
+# compiled only when taken. Output leaves through os.write and the process
+# ends with os._exit(0), skipping the teardown of the big structures.
+#
+# Keys: a heap key is K = d << 15 | u and an edge is e = w << 15 | v, so
+# (K - u) + e is v's key through u. Unreached is INF = 1 << 70: every key
+# is below it, since a path weighs at most 24,999 * 10^12 < 2^55, and its
+# printed form (2^55) cannot be a real answer, so it becomes "-1" with one
+# replace over the output.
 import os
 
 
 def finish(out):
-    # write the answers, then leave without interpreter teardown
     fd = os.open(OUT, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
     mv = memoryview(out)
     while mv:
         mv = mv[os.write(fd, mv):]
-    os.close(fd)
     os._exit(0)
 
 
-def tiny(data):
-    # small cases: dict Dijkstra with a linear-scan frontier, answers cached
-    v = data.split()
-    n, m, q = int(v[0]), int(v[1]), int(v[2])
-    adj = [[] for _ in range(n)]
-    i = 3
-    for _ in range(m):
-        adj[int(v[i])].append((int(v[i + 1]), int(v[i + 2])))
-        i += 3
-    memo = {}
-    out = []
-    for _ in range(q):
-        s = int(v[i])
-        d = memo.get(s)
-        if d is None:
-            d = memo[s] = {s: 0}
-            fr = {s: 0}
-            while fr:
-                u = min(fr, key=fr.get)
-                du = fr.pop(u)
-                for x, w in adj[u]:
-                    w += du
-                    if w < d.get(x, w + 1):
-                        d[x] = fr[x] = w
-        out.append(str(d.get(int(v[i + 1]), -1)))
-        i += 2
-    finish(('\n'.join(out) + '\n').encode())
-
-
-PART = r'''
+# FEW: one search per source that stops once its targets are settled. Up to
+# 8 sources, a source with at most 6 targets is answered pair by pair with a
+# bidirectional search (a query-repeat test is 25 pairs from 6 sources: two
+# small balls per pair beat settling most of the graph per source); other
+# sources get a fresh best[] (heap_stop). Past 8 sources one best[] is shared
+# and reset over what each search touched (heap_part).
+FEW = r'''
 def heap_part(s, adj, best, ts, done):
-    # heap_full that stops once every node of ts is settled and lists the
-    # settled nodes; returns the heap, whose keys name the touched rest
     best[s] = s
     h = []
     pop = heappop
@@ -86,7 +67,6 @@ def heap_part(s, adj, best, ts, done):
 
 
 def heap_stop(s, adj, best, ts):
-    # heap_part for a fresh best[] (few sources): no settled-node log
     best[s] = s
     h = []
     pop = heappop
@@ -117,12 +97,122 @@ def heap_stop(s, adj, best, ts):
         if not h:
             return
         K = pop(h)
+
+
+
+def few(adj, n, S, T, srcs, ns):
+    groups = {}
+    for s, t in zip(S, T):
+        g = groups.get(s)
+        if g is None:
+            groups[s] = {t}
+        else:
+            g.add(t)
+    best = [INF] * n
+    res = {}
+    radj = None
+    for s in srcs:
+        ts = groups[s]
+        b = s << SH
+        if ns <= 8:
+            if len(ts) <= 6:
+                if radj is None:
+                    radj = [[] for _ in range(n)]
+                    u = 0
+                    for a in adj:
+                        for e in a:
+                            v = e & MASK
+                            radj[v].append(e - v | u)
+                        u += 1
+                    bf = [INF] * n
+                    bb = [INF] * n
+                    exec(BIDIR_SRC, globals())
+                for t in ts:
+                    if s == t:
+                        res[b | t] = 0
+                        continue
+                    seen = []
+                    res[b | t] = bidir(s, t, adj, radj, bf, bb, seen)
+                    for v in seen:
+                        bf[v] = INF
+                        bb[v] = INF
+                continue
+            best = [INF] * n
+            heap_stop(s, adj, best, ts)
+            for t in ts:
+                res[b | t] = best[t] >> SH
+            continue
+        done = []
+        h = heap_part(s, adj, best, ts, done)
+        for t in ts:
+            res[b | t] = best[t] >> SH
+        for u in done:
+            best[u] = INF
+        for K in h:
+            best[K & MASK] = INF
+    return map(res.__getitem__, map(or_, map(lshift, S, repeat(SH)), T))
 '''
 
 
+BIDIR = r'''
+def bidir(s, t, adj, radj, bf, bb, seen):
+    bf[s] = s
+    bb[t] = t
+    seen.append(s)
+    seen.append(t)
+    hf = [s]
+    hb = [t]
+    pop = heappop
+    push = heappush
+    app = seen.append
+    mu = INF
+    while hf and hb:
+        if (hf[0] >> SH) + (hb[0] >> SH) >= mu:
+            break
+        if hf[0] <= hb[0]:
+            K = pop(hf)
+            u = K & MASK
+            if K == bf[u]:
+                b = K - u
+                for e in adj[u]:
+                    nk = b + e
+                    v = e & MASK
+                    if nk < bf[v]:
+                        if bf[v] == INF:
+                            app(v)
+                        bf[v] = nk
+                        push(hf, nk)
+                        o = bb[v]
+                        if o != INF:
+                            o = (nk >> SH) + (o >> SH)
+                            if o < mu:
+                                mu = o
+        else:
+            K = pop(hb)
+            u = K & MASK
+            if K == bb[u]:
+                b = K - u
+                for e in radj[u]:
+                    nk = b + e
+                    v = e & MASK
+                    if nk < bb[v]:
+                        if bb[v] == INF:
+                            app(v)
+                        bb[v] = nk
+                        push(hb, nk)
+                        o = bf[v]
+                        if o != INF:
+                            o = (nk >> SH) + (o >> SH)
+                            if o < mu:
+                                mu = o
+    return mu if mu < INF else INF >> SH
+
+'''
+
+
+# DIAL: Dial's buckets for weights 0..C-1 (C circular buckets suffice).
 DIAL = r'''
 def dial_full(s, adj, dist, C):
-    # Dial's buckets for weights 0..C-1 (C circular buckets suffice)
     bk = [[] for _ in range(C)]
     dist[s] = 0
     bk[0].append(s)
@@ -149,22 +239,29 @@ def dial_full(s, adj, dist, C):
 '''
 
 
+# T2. The edge lines are parsed in 32 KB chunks ending on a line break, by
+# the C JSON scanner (spaces and line breaks turned into commas), straight
+# into the packed adjacency lists. Up to 8 sources with many targets, each
+# source's whole reach is searched (heap_full: no target test per pop; the
+# last improvement of a scan goes in with heappushpop, O(1) when it is the
+# new minimum) and its best[] kept; answers are read from them. When q > m,
+# only the distinct query lines are answered (as str: split + set + mapped
+# join measured 7.1 ms against 11.0 ms as bytes), then every line is mapped.
 T2 = r'''
 import gc
 gc.disable()
 from _heapq import heappush, heappop, heappushpop
 from operator import lshift, or_, rshift
-from itertools import repeat, count
+from itertools import repeat
 
 SH = 15
 MASK = (1 << SH) - 1
-INF = 1 << 200
+INF = 1 << 70
 CH = 1 << 15
 _BRK = bytes.maketrans(b' \n', b',,')
 
 
 class _Ctx:
-    # the attributes _json.make_scanner reads; int/float pick its fast paths
     strict = True
     object_hook = None
     object_pairs_hook = None
@@ -175,10 +272,6 @@ class _Ctx:
 
 
 def heap_full(s, adj, best):
-    # Dijkstra over packed keys K = d << SH | u; edges packed e = w << SH | v,
-    # so (K - u) + e is v's key through u. Runs until the heap is empty, so
-    # best[] ends with every reachable node's final key. The last improvement
-    # of a scan goes in with heappushpop: O(1) when it is the new minimum.
     best[s] = s
     h = []
     pop = heappop
@@ -195,9 +288,20 @@ def heap_full(s, adj, best):
                 v = e & MASK
                 if nk < best[v]:
                     best[v] = nk
-                    if p is not None:
-                        push(h, p)
-                    p = nk
+                    av = adj[v]
+                    while len(av) == 1:
+                        e = av[0]
+                        nk = nk - v + e
+                        v = e & MASK
+                        if nk >= best[v]:
+                            nk = None
+                            break
+                        best[v] = nk
+                        av = adj[v]
+                    if nk is not None and av:
+                        if p is not None:
+                            push(h, p)
+                        p = nk
             if p is not None:
                 K = pushpop(h, p)
                 continue
@@ -207,8 +311,6 @@ def heap_full(s, adj, best):
 
 
 def solve(data, n, m, q):
-    # stream the edge lines in cache-sized chunks straight into packed
-    # adjacency lists: no whole-file int list or string copy is made
     from _json import make_scanner
     scan = make_scanner(_Ctx())
     tt = _BRK
@@ -229,18 +331,18 @@ def solve(data, n, m, q):
             del vals[need:]
         need -= len(vals)
         W = vals[2::3]
-        mw = max(W)
-        if mw > maxw:
-            maxw = mw
         if maxw <= 64:
-            sw += sum(W)
+            mw = max(W)
+            if mw > maxw:
+                maxw = mw
+            if maxw <= 64:
+                sw += sum(W)
         any(map(app, map(get, vals[0::3]),
                 map(or_, map(lshift, W, repeat(SH)), vals[1::3])))
         a = b
     del vals, W
     qlines = None
     if tail is not None and q > m:
-        # back up to the first query line inside the last chunk
         k = len(tail) >> 1
         while k:
             a = data.rfind(10, 0, a - 1) + 1
@@ -253,9 +355,6 @@ def solve(data, n, m, q):
         T = S[1::2]
         S = S[0::2]
     elif q > m:
-        # query-heavy: answer the distinct query lines, then map lines.
-        # As str, not bytes: split + set + dict-mapped join of 50,000
-        # lines measured 7.1 ms against 11.0 ms for the bytes version
         qlines = data[a:L - 1].decode().split('\n')
         D = list(set(qlines))
         dt = ' '.join(D).split()
@@ -265,15 +364,12 @@ def solve(data, n, m, q):
         S = scan((b'[' + data[a:L - 1] + b']').translate(tt).decode(), 0)[0]
         T = S[1::2]
         S = S[0::2]
-
     srcs = sorted(set(S))
     ns = len(srcs)
+    sent = b'%d' % (INF >> SH)
     if ns <= 8 and len(T) >= 32 * ns:
-        # few sources, many targets: search each whole reach, keep only the
-        # targets' keys (so the next search reuses the freed memory)
-        rows = []
+        bd = {}
         dial = maxw <= 64 and sw <= 4 * m
-        sidx = {}
         if dial:
             exec(DIAL_SRC, globals())
         for s in srcs:
@@ -282,87 +378,64 @@ def solve(data, n, m, q):
                 dial_full(s, adj, best, maxw + 1)
             else:
                 heap_full(s, adj, best)
-            sidx[s] = len(rows)
-            rows.append(list(map(best.__getitem__, T)))
-            del best
-        vals = map(list.__getitem__, map(rows.__getitem__, map(sidx.__getitem__, S)), count())
+            bd[s] = best
+        vals = map(list.__getitem__, map(bd.__getitem__, S), T)
         if dial:
-            sent = str(INF)
+            sent = b'%d' % INF
         else:
             vals = map(rshift, vals, repeat(SH))
-            sent = str(INF >> SH)
     else:
-        # many sources or few targets: one shared best[], early stop, reset
-        # over what each search touched
-        groups = {}
-        for s, t in zip(S, T):
-            g = groups.get(s)
-            if g is None:
-                groups[s] = {t}
-            else:
-                g.add(t)
-        best = [INF] * n
-        res = {}
-        exec(PART_SRC, globals())
-        for s in srcs:
-            ts = groups[s]
-            b = s << SH
-            if ns <= 8:
-                # few sources: a fresh best[] costs less than logging and
-                # resetting every settled node
-                best = [INF] * n
-                heap_stop(s, adj, best, ts)
-                for t in ts:
-                    res[b | t] = best[t] >> SH
-                continue
-            done = []
-            h = heap_part(s, adj, best, ts, done)
-            for t in ts:
-                res[b | t] = best[t] >> SH
-            for u in done:
-                best[u] = INF
-            for K in h:
-                best[K & MASK] = INF
-        vals = map(res.__getitem__, map(or_, map(lshift, S, repeat(SH)), T))
-        sent = str(INF >> SH)
-    # unreachable keys print as the sentinel's digits: make them -1
-    out = '\n'.join(map(str, vals)).replace(sent, '-1')
+        exec(FEW_SRC, globals())
+        vals = few(adj, n, S, T, srcs, ns)
+    vals = tuple(vals)
+    out = (b'%d\n' * len(vals) % vals).replace(sent, b'-1')
     if qlines is None:
-        finish((out + '\n').encode())
-    else:
-        # answers follow the distinct lines D: map every query line to its own
-        amap = dict(zip(D, out.split('\n')))
-        finish(('\n'.join(map(amap.__getitem__, qlines)) + '\n').encode())
+        finish(out)
+    amap = dict(zip(D, out.decode().split('\n')))
+    finish(('\n'.join(map(amap.__getitem__, qlines)) + '\n').encode())
 
 
 solve(DATA, N, M, Q)
 '''
 
 
-def main():
-    env = os.environ
-    ind = env.get('MAKEFUN_INPUT_DIR') or '/input'
-    outd = env.get('MAKEFUN_OUTPUT_DIR') or '/output'
-    name = min(f for f in os.listdir(ind) if f.endswith('.in'))
-    global OUT
-    OUT = outd + '/' + name[:-3] + '.out'
-    fd = os.open(ind + '/' + name, os.O_RDONLY)
-    parts = []
-    while True:
-        b = os.read(fd, 1 << 20)
-        if not b:
-            break
-        parts.append(b)
-    os.close(fd)
-    data = b''.join(parts)
-    if not data.endswith(b'\n'):
-        data += b'\n'
-    nl = data.index(b'\n')
-    n, m, q = map(int, data[:nl].split())
-    if m == 0 or (m <= 100 and q <= 100):
-        tiny(data)
-    exec(T2, {'DATA': data, 'N': n, 'M': m, 'Q': q, 'finish': finish,
-              'PART_SRC': PART, 'DIAL_SRC': DIAL, '__builtins__': __builtins__})
-
-
-main()
+E = os.environ
+I = (E.get('MAKEFUN_INPUT_DIR') or '/input') + '/'
+F = min(f for f in os.listdir(I) if f.endswith('.in'))
+OUT = (E.get('MAKEFUN_OUTPUT_DIR') or '/output') + '/' + F[:-3] + '.out'
+fd = os.open(I + F, os.O_RDONLY)
+data = os.read(fd, 1 << 22)
+while True:
+    b = os.read(fd, 1 << 22)
+    if not b:
+        break
+    data += b
+if data[-1] != 10:
+    data += b'\n'
+n, m, q = map(int, data[:data.index(10)].split())
+if m == 0 or (m <= 100 and q <= 100):
+    # tier 1: dict Dijkstra with a linear-scan frontier, answers per source
+    v = data.split()
+    i = 3 + 3 * m
+    adj = {}
+    for j in range(3, i, 3):
+        adj.setdefault(int(v[j]), []).append((int(v[j + 1]), int(v[j + 2])))
+    memo = {}
+    out = []
+    for i in range(i, i + 2 * q, 2):
+        s = int(v[i])
+        d = memo.get(s)
+        if d is None:
+            d = memo[s] = {s: 0}
+            fr = {s: 0}
+            while fr:
+                u = min(fr, key=fr.get)
+                du = fr.pop(u)
+                for x, w in adj.get(u, ()):
+                    w += du
+                    if w < d.get(x, w + 1):
+                        d[x] = fr[x] = w
+        out.append(str(d.get(int(v[i + 1]), -1)))
+    finish(('\n'.join(out) + '\n').encode())
+exec(T2, {'DATA': data, 'N': n, 'M': m, 'Q': q, 'finish': finish,
+          'FEW_SRC': FEW, 'DIAL_SRC': DIAL, 'BIDIR_SRC': BIDIR, '__builtins__': __builtins__})
