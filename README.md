@@ -12,33 +12,36 @@ on make.fun. Python 3.13, standard library only.
 
 `main.py` reads one case from `/input/<id>.in` (or `$MAKEFUN_INPUT_DIR`) and
 writes the answers to `/output/<id>.out` (or `$MAKEFUN_OUTPUT_DIR`) — one
-exact integer per query, or `-1` when unreachable.
+exact integer per query, or `-1` when unreachable. Python 3.13, standard
+library only.
 
-- **One C pass to parse.** The whole file is turned into `[a,b,c,...]` with
-  one `translate` and read by the standard library's JSON scanner (`_json`),
-  which is faster than `map(int, split())`; any surprise falls back to
-  `map(int, split())`. Query-heavy cases (more queries than edges) key the
-  answers by the raw query line instead, so only distinct pairs are parsed,
-  searched and formatted.
-- **Packed ints everywhere.** Edges are `w << 15 | v` in per-node lists,
-  built by `map(list.append, ...)` driven from C. Heap keys are
-  `d << 15 | u`, so a relaxation is one add: `(K - u) + e`.
-- **Dijkstra with a fused push/pop.** One search per distinct source,
-  stopping once that source's targets are settled. The last improved
-  neighbour of each node is handed to `heappushpop`, which costs O(1)
-  whenever it is already the minimum (chains, 0-weight edges).
-- **Dial buckets** replace the heap when every weight is ≤ 64 and the mean
-  weight is ≤ 4 (the many-ties profile).
-- **Answers gathered from C.** With few sources, each source fills an answer
-  row and the output is built with `map` over `off[s] + t`. With many
-  sources, the arrays are shared and only the nodes a search touched get reset.
-- Exact Python integers throughout: answers may exceed 2^53 (up to ~10^16).
-  `gc` is disabled (no reference cycles are created).
+- **Two tiers.** Tiny and edgeless cases are answered by a small solver that
+  imports nothing but `os`. The full solver is compiled only for real
+  graphs, and its rarer branches (early-stop search, Dial buckets) only
+  when taken.
+- **Streamed parse.** Edge lines are read in 32 KB chunks straight into
+  packed adjacency lists (`w << 15 | v`) with the standard library's JSON
+  scanner (`_json`), built by `map(list.append, ...)` driven from C; no
+  whole-file int list or string copy is made. Query-heavy cases key answers
+  by the raw query line, so only distinct pairs are searched.
+- **Packed-key Dijkstra.** Heap keys are `d << 15 | u`, so a relaxation is
+  one add: `(K - u) + e`. The last improved neighbour of each node goes in
+  through `heappushpop`, O(1) when it is already the minimum. With few
+  sources and many targets each search runs to exhaustion (no per-pop
+  target check); with many sources it stops once that source's targets are
+  settled and resets only the nodes it touched.
+- **Dial buckets** replace the heap when every weight is at most 64 and
+  the mean weight is at most 4 (the many-ties profile).
+- **POSIX exit.** Answers go out through `os.write` and the process ends
+  with `os._exit(0)`, skipping teardown of the large structures. Exact
+  Python integers throughout: answers may exceed 2^53 (up to ~10^16).
 
 ## Local results
 
 All four kit examples pass byte-exact, and the solver matches an
-independent slow Dijkstra oracle on synthetic copies of all ten hidden-test
-profiles (edge graphs, no edges, sparse, long chain, fan-out, repeated
-pairs, many ties, road grid, many sources, mixed). Deterministic: repeated
-runs produce byte-identical output.
+independent Dijkstra oracle on randomized cases and synthetic copies of
+the hidden-test profiles (edge graphs, no edges, sparse, long chain,
+fan-out, repeated pairs, many ties, road grid, many sources, mixed).
+Deterministic: repeated runs produce byte-identical output. Versus the
+previous version it is faster on every locally measured profile
+(practice case about 19% less CPU, net of a null entry).
