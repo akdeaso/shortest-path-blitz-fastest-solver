@@ -165,6 +165,19 @@ def few(adj, n, S, T, srcs, ns):
 
 
 BIDIR = r'''
+# Bidirectional Dijkstra grows one frontier from the source on
+# the forward graph and another from the target on reversed edges.
+# It suits queries with only a few targets, because the two
+# searches usually meet long before either would cover the graph.
+# The value mu tracks the best complete source-to-target path
+# seen so far through any vertex or edge joining both sides.
+# The search can stop once the smallest unsettled distance on
+# each frontier sums to at least mu, since no unexplored meeting
+# point could then produce a shorter path.
+# Distances for both directions live in reused arrays, and the
+# seen list records every touched vertex so those arrays can be
+# reset in time proportional to the search, not the whole graph.
+# Unreached targets simply leave mu unset and report infinity.
 def bidir(s, t, adj, radj, bf, bb, seen):
     bf[s] = s
     bb[t] = t
@@ -222,6 +235,19 @@ def bidir(s, t, adj, radj, bf, bb, seen):
 
 # DIAL: Dial's buckets for weights 0..C-1 (C circular buckets suffice).
 DIAL = r'''
+# Dial's algorithm fits this solver because edge weights are tiny
+# bounded integers, so distances can be bucketed by value instead
+# of being ordered by a comparison heap.
+# The circular bucket array has C = maxw + 1 slots: any queued
+# vertex lies within maxw of the current distance, so no two live
+# distances ever collide in the same slot modulo C.
+# Zero-weight edges are handled naturally because relaxing one
+# can place a vertex in the bucket currently being scanned, and
+# the scan pointer only advances past empty buckets.
+# Stale entries are skipped by checking the stored distance
+# against the bucket distance when they are popped.
+# This route is chosen over a heap when the weight bound is small
+# and the graph is dense enough for bucket scans to stay cheap.
 def dial_full(s, adj, dist, C):
     bk = [[] for _ in range(C)]
     dist[s] = 0
