@@ -13,6 +13,16 @@
 # is below it, since a path weighs at most 24,999 * 10^12 < 2^55, and its
 # printed form (2^55) cannot be a real answer, so it becomes "-1" with one
 # replace over the output.
+#
+# Enhancement iteration 3 (measured against v5.1 on the same machine):
+# heap_full follows a run of out-degree-1 nodes inline instead of pushing
+# and popping every link, and never pushes a sink, whose best[] entry is
+# already final for answering purposes because it relaxes nothing. The
+# edge parse stops tracking the maximum weight once it passes the Dial
+# threshold, since that statistic only chooses between Dial and heap.
+# A source with at most six targets is answered pair by pair with a
+# bidirectional search, compiled only when that route is first taken,
+# and answers are formatted as bytes in one C-level percent operation.
 import os
 
 
@@ -272,6 +282,15 @@ class _Ctx:
 
 
 def heap_full(s, adj, best):
+    # Whole-reach Dijkstra. When an improvement lands on a node with a
+    # single outgoing edge, walk the chain at once: each link's best[]
+    # is recorded, but only the first branching node is pushed, so a
+    # long corridor costs one heap entry instead of one per node. The
+    # walk stops as soon as a link is not improved, which also keeps
+    # zero-weight cycles finite because improvements are strict. A
+    # sink at the end of a walk is not pushed at all. The deferred
+    # heappushpop keeps the common case, where the last improvement of
+    # a scan is the new heap minimum, at constant cost.
     best[s] = s
     h = []
     pop = heappop
