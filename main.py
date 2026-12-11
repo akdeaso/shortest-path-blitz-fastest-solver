@@ -76,6 +76,17 @@ def heap_part(s, adj, best, ts, done):
         K = pop(h)
 
 
+# Early-stop Dijkstra note for the few-source case:
+# Each source gets a fresh best-distance array here. That
+# allocation is deliberate: with only a handful of sources,
+# it is cheaper than tracking touched vertices and resetting
+# a shared array after every run, and it keeps runs isolated.
+# The search also counts how many requested targets have been
+# settled, meaning popped from the heap with a final distance.
+# Once every target is settled, remaining heap entries cannot
+# improve any answer we still need, because Dijkstra pops in
+# nondecreasing distance order. Stopping then is exact, not
+# approximate, and it skips the tail of irrelevant exploration.
 def heap_stop(s, adj, best, ts):
     best[s] = s
     h = []
