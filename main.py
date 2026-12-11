@@ -83,6 +83,40 @@ def heap_part(s, adj, best, ts, done):
         if not h:
             return h
         K = pop(h)
+
+
+def heap_stop(s, adj, best, ts):
+    # heap_part for a fresh best[] (few sources): no settled-node log
+    best[s] = s
+    h = []
+    pop = heappop
+    push = heappush
+    pushpop = heappushpop
+    rem = len(ts)
+    K = s
+    while True:
+        u = K & MASK
+        if K == best[u]:
+            if u in ts:
+                rem -= 1
+                if not rem:
+                    return
+            b = K - u
+            p = None
+            for e in adj[u]:
+                nk = b + e
+                v = e & MASK
+                if nk < best[v]:
+                    best[v] = nk
+                    if p is not None:
+                        push(h, p)
+                    p = nk
+            if p is not None:
+                K = pushpop(h, p)
+                continue
+        if not h:
+            return
+        K = pop(h)
 '''
 
 
@@ -219,10 +253,12 @@ def solve(data, n, m, q):
         T = S[1::2]
         S = S[0::2]
     elif q > m:
-        # query-heavy: answer the distinct query lines, then map lines
-        qlines = data[a:L - 1].split(b'\n')
+        # query-heavy: answer the distinct query lines, then map lines.
+        # As str, not bytes: split + set + dict-mapped join of 50,000
+        # lines measured 7.1 ms against 11.0 ms for the bytes version
+        qlines = data[a:L - 1].decode().split('\n')
         D = list(set(qlines))
-        dt = b' '.join(D).split()
+        dt = ' '.join(D).split()
         S = list(map(int, dt[0::2]))
         T = list(map(int, dt[1::2]))
     else:
@@ -270,9 +306,17 @@ def solve(data, n, m, q):
         exec(PART_SRC, globals())
         for s in srcs:
             ts = groups[s]
+            b = s << SH
+            if ns <= 8:
+                # few sources: a fresh best[] costs less than logging and
+                # resetting every settled node
+                best = [INF] * n
+                heap_stop(s, adj, best, ts)
+                for t in ts:
+                    res[b | t] = best[t] >> SH
+                continue
             done = []
             h = heap_part(s, adj, best, ts, done)
-            b = s << SH
             for t in ts:
                 res[b | t] = best[t] >> SH
             for u in done:
@@ -287,8 +331,8 @@ def solve(data, n, m, q):
         finish((out + '\n').encode())
     else:
         # answers follow the distinct lines D: map every query line to its own
-        amap = dict(zip(D, out.encode().split(b'\n')))
-        finish(b'\n'.join(map(amap.__getitem__, qlines)) + b'\n')
+        amap = dict(zip(D, out.split('\n')))
+        finish(('\n'.join(map(amap.__getitem__, qlines)) + '\n').encode())
 
 
 solve(DATA, N, M, Q)
