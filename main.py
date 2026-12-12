@@ -286,6 +286,67 @@ def dial_full(s, adj, dist, C):
 '''
 
 
+# QL: more queries than edges (a query-repeat test). Only the distinct
+# query lines are answered (as str: split + set + mapped join measured
+# 7.1 ms against 11.0 ms as bytes), then every line is mapped. When the
+# last edge chunk ran into the queries, the scan point steps back over
+# the query lines it took.
+QL = r'''
+def qsplit(data, a, L, tail):
+    if tail is not None:
+        k = len(tail) >> 1
+        while k:
+            a = data.rfind(10, 0, a - 1) + 1
+            k -= 1
+    qlines = data[a:L - 1].decode().split('\n')
+    D = list(set(qlines))
+    dt = ' '.join(D).split()
+    return qlines, D, list(map(int, dt[0::2])), list(map(int, dt[1::2]))
+'''
+
+
+# RUN: source seeding, compiled only when some source has another within
+# two hops (a chain's sources at its start); otherwise v6's loop runs.
+RUN = r'''
+def run(s, adj, n, want, bd, busy):
+    # Whole-reach search from s, its first 32 settles as plain Dijkstra.
+    # Settling another source u at key K that early means u's run covers
+    # what follows: every d(u, t) + (K - u) is a real path weight from s,
+    # so best[] is lowered to it at once (running u first if needed) and
+    # the rest only relaxes what beats it. A hub (over 16 edges) or the
+    # 32nd settle hands the frontier to heap_full.
+    best = [INF] * n
+    best[s] = s
+    busy.add(s)
+    h = [s]
+    k = 32
+    while h:
+        K = heappop(h)
+        u = K & MASK
+        if K == best[u]:
+            a = adj[u]
+            if u in want:
+                B = bd.get(u)
+                if B is None and u not in busy:
+                    run(u, adj, n, want, bd, busy)
+                    B = bd[u]
+                if B is not None:
+                    best[:] = map(min, best, map(add, B, repeat(K - u)))
+            k -= 1
+            if not k or len(a) > 16:
+                heap_full(K, adj, best, h)
+                break
+            b = K - u
+            for e in a:
+                nk = b + e
+                v = e & MASK
+                if nk < best[v]:
+                    best[v] = nk
+                    heappush(h, nk)
+    bd[s] = best
+'''
+
+
 # T2. The edge lines are parsed in 32 KB chunks ending on a line break, by
 # the C JSON scanner (spaces and line breaks turned into commas), straight
 # into the packed adjacency lists. Up to 8 sources with many targets, each
@@ -298,7 +359,7 @@ T2 = r'''
 import gc
 gc.disable()
 from _heapq import heappush, heappop, heappushpop
-from operator import lshift, or_, rshift
+from operator import lshift, or_, rshift, add
 from itertools import repeat
 
 SH = 15
@@ -318,7 +379,7 @@ class _Ctx:
     memo = None
 
 
-def heap_full(s, adj, best):
+def heap_full(K, adj, best, h):
     # Whole-reach Dijkstra. When an improvement lands on a node with a
     # single outgoing edge, walk the chain at once: each link's best[]
     # is recorded, but only the first branching node is pushed, so a
@@ -327,13 +388,11 @@ def heap_full(s, adj, best):
     # zero-weight cycles finite because improvements are strict. A
     # sink at the end of a walk is not pushed at all. The deferred
     # heappushpop keeps the common case, where the last improvement of
-    # a scan is the new heap minimum, at constant cost.
-    best[s] = s
-    h = []
+    # a scan is the new heap minimum, at constant cost. K is the first key
+    # to process; h holds the rest (probe hands over its frontier).
     pop = heappop
     push = heappush
     pushpop = heappushpop
-    K = s
     while True:
         u = K & MASK
         if K == best[u]:
@@ -370,7 +429,7 @@ def solve(data, n, m, q):
     from _json import make_scanner
     scan = make_scanner(_Ctx())
     tt = _BRK
-    adj = [[] for _ in range(n)]
+    adj = [[] for _ in repeat(None, n)]
     get = adj.__getitem__
     app = list.append
     need = 3 * m
@@ -398,26 +457,13 @@ def solve(data, n, m, q):
         a = b
     del vals, W
     qlines = None
-    if tail is not None and q > m:
-        k = len(tail) >> 1
-        while k:
-            a = data.rfind(10, 0, a - 1) + 1
-            k -= 1
-        tail = None
-    if tail is not None:
-        S = tail
+    if q > m:
+        exec(QL_SRC, globals())
+        qlines, D, S, T = qsplit(data, a, L, tail)
+    else:
+        S = tail or []
         if a < L:
             S += scan((b'[' + data[a:L - 1] + b']').translate(tt).decode(), 0)[0]
-        T = S[1::2]
-        S = S[0::2]
-    elif q > m:
-        qlines = data[a:L - 1].decode().split('\n')
-        D = list(set(qlines))
-        dt = ' '.join(D).split()
-        S = list(map(int, dt[0::2]))
-        T = list(map(int, dt[1::2]))
-    else:
-        S = scan((b'[' + data[a:L - 1] + b']').translate(tt).decode(), 0)[0]
         T = S[1::2]
         S = S[0::2]
     srcs = sorted(set(S))
@@ -428,13 +474,31 @@ def solve(data, n, m, q):
         dial = maxw <= 64 and sw <= 4 * m
         if dial:
             exec(DIAL_SRC, globals())
-        for s in srcs:
-            best = [INF] * n
-            if dial:
-                dial_full(s, adj, best, maxw + 1)
-            else:
-                heap_full(s, adj, best)
-            bd[s] = best
+        near = False
+        if not dial:
+            want = set(srcs)
+            for s in srcs:
+                nb = {e & MASK for e in adj[s][:16]}
+                for v in tuple(nb):
+                    nb.update([e & MASK for e in adj[v][:16]])
+                nb.discard(s)
+                if not want.isdisjoint(nb):
+                    near = True
+        if near:
+            exec(RUN_SRC, globals())
+            busy = set()
+            for s in srcs:
+                if s not in bd:
+                    run(s, adj, n, want, bd, busy)
+        else:
+            for s in srcs:
+                best = [INF] * n
+                if dial:
+                    dial_full(s, adj, best, maxw + 1)
+                else:
+                    best[s] = s
+                    heap_full(s, adj, best, [])
+                bd[s] = best
         vals = map(list.__getitem__, map(bd.__getitem__, S), T)
         if dial:
             sent = b'%d' % INF
@@ -494,4 +558,4 @@ if m == 0 or (m <= 100 and q <= 100):
         out.append(str(d.get(int(v[i + 1]), -1)))
     finish(('\n'.join(out) + '\n').encode())
 exec(T2, {'DATA': data, 'N': n, 'M': m, 'Q': q, 'finish': finish,
-          'FEW_SRC': FEW, 'DIAL_SRC': DIAL, 'BIDIR_SRC': BIDIR, '__builtins__': __builtins__})
+          'FEW_SRC': FEW, 'DIAL_SRC': DIAL, 'RUN_SRC': RUN, 'QL_SRC': QL, 'BIDIR_SRC': BIDIR, '__builtins__': __builtins__})

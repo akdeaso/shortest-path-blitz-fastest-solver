@@ -32,6 +32,12 @@ library only.
   settled and resets only the nodes it touched.
 - **Dial buckets** replace the heap when every weight is at most 64 and
   the mean weight is at most 4 (the many-ties profile).
+- **Source seeding.** When one source reaches another within its first
+  few settles (a long chain whose sources sit at its start), that
+  source's finished distances lower the whole `best[]` array at once
+  through C-level `map(min, ...)`, and the rest of the search only
+  relaxes what can beat them. Compiled lazily, only when some source
+  has another within two hops; every other case runs the plain loop.
 - **POSIX exit.** Answers go out through `os.write` and the process ends
   with `os._exit(0)`, skipping teardown of the large structures. Exact
   Python integers throughout: answers may exceed 2^53 (up to ~10^16).
@@ -43,5 +49,6 @@ independent Dijkstra oracle on randomized cases and synthetic copies of
 the hidden-test profiles (edge graphs, no edges, sparse, long chain,
 fan-out, repeated pairs, many ties, road grid, many sources, mixed).
 Deterministic: repeated runs produce byte-identical output. Versus the
-previous version it is faster on every locally measured profile
-(practice case about 19% less CPU, net of a null entry).
+previous version the long-chain profile is 18-24% faster (source
+seeding) and every other profile runs the same code (practice within
+noise, net of a null entry, median of interleaved rounds).
